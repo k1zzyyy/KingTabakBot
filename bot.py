@@ -14,7 +14,6 @@ from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
 
 load_dotenv()
@@ -49,7 +48,7 @@ POINTS_DATA = {
     "ОД31": {"full": "Кинг Табак (ОД31)", "address": "Одоевского 31", "line": "Зеленая ветка", "station": "Приморская", "chat": "https://yandex.ru/chat/#/join/5d9f624d-66cb-4a24-8c40-9efcfbb32c0b"},
     "1К2": {"full": "Кинг Табак (1К2)", "address": "1я Красноармейская 2", "line": "Синяя ветка", "station": "Технологический институт", "chat": "https://yandex.ru/chat/#/join/6e61f44e-390b-4e85-8017-d6d1a9d21dab"},
     "ПП": {"full": "Кинг Табак (ПП)", "address": "Парк Победы", "line": "Синяя ветка", "station": "Парк Победы", "chat": "https://yandex.ru/chat/#/join/10a371b0-417e-4859-a2fe-3866ba5c85e7"},
-    "М195": {"full": "Кинг Табак (М195)", "address": "Московский проспект 195", "line": "Синяя ветка", "station": "Московская", "chat": "https://yandex.ru/chat/#/join/dd077b12-355a-4fe2-a428-507b5efc8d6d"},
+    "М195": {"full": "Кинг Табак (М195)", "address": "Московский проспект 195", "line": "Синяя ветка", "station": "Московская", "chat": "https://yandex.ru/chat/#/join/dd077b12-355a-4fe2-a428-507b5efc8d6d", "extra": "Шеф Рома"},
     "М197": {"full": "Кинг Табак (М197)", "address": "Московский проспект 197", "line": "Синяя ветка", "station": "Московская", "chat": "https://yandex.ru/chat/#/join/ee08d71a-f557-487a-98d6-63d03d89e1be"},
     "С38": {"full": "Кинг Табак (С38)", "address": "Садовая 38", "line": "Оранжевая ветка", "station": "Спасская", "chat": "https://yandex.ru/chat/#/join/0c66632c-aaa9-46e6-9368-bd84cb81a388"},
     "Б13": {"full": "Кинг Табак (Б13)", "address": "Большая Зеленина 13", "line": "Фиолетовая ветка", "station": "Чкаловская", "chat": "https://yandex.ru/chat/#/join/4c4536b5-2266-4c94-a9b2-0974f45a16ca"},
@@ -250,14 +249,18 @@ class SellerListState(StatesGroup):
     waiting_for_add_name = State()
     waiting_for_remove_name = State()
 
+class BroadcastState(StatesGroup):
+    waiting_for_text = State()
+    waiting_for_audience = State()
+    waiting_for_confirm = State()
+
 async def init_db():
     async with aiosqlite.connect("king_tabak.db") as db:
         await db.execute("CREATE TABLE IF NOT EXISTS users (telegram_id INTEGER PRIMARY KEY, name TEXT, role TEXT)")
-        # 🆕 Добавление колонки статуса, если ее нет
         try:
             await db.execute("ALTER TABLE users ADD COLUMN status TEXT DEFAULT 'user'")
         except aiosqlite.OperationalError:
-            pass # Колонка уже существует
+            pass 
             
         await db.execute("CREATE TABLE IF NOT EXISTS admins (telegram_id INTEGER PRIMARY KEY, name TEXT, code TEXT UNIQUE)")
         await db.execute("CREATE TABLE IF NOT EXISTS shifts (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, date TEXT, shift_type TEXT, address TEXT, replaces TEXT, replaced_by TEXT)")
@@ -284,7 +287,6 @@ async def get_schedule_text():
         except ValueError: return "неизвестно"
     return "пока не загружено"
 
-# 🆕 Обновлена функция получения юзера (добавлен status)
 async def get_user(telegram_id):
     async with aiosqlite.connect("king_tabak.db") as db:
         async with db.execute("SELECT name, role, status FROM users WHERE telegram_id = ?", (telegram_id,)) as cursor:
@@ -316,7 +318,6 @@ async def get_user_by_name(name):
             return None
 
 async def save_user(telegram_id, name, role):
-    # При регистрации статус по умолчанию 'user'
     async with aiosqlite.connect("king_tabak.db") as db:
         await db.execute("INSERT OR REPLACE INTO users (telegram_id, name, role, status) VALUES (?, ?, ?, 'user')", (telegram_id, name, role))
         await db.commit()
@@ -342,13 +343,11 @@ async def get_all_users():
         async with db.execute("SELECT telegram_id, name, role FROM users") as cursor:
             return await cursor.fetchall()
 
-# 🆕 Получение только неподтвержденных пользователей
 async def get_unapproved_users():
     async with aiosqlite.connect("king_tabak.db") as db:
         async with db.execute("SELECT telegram_id, name FROM users WHERE status = 'user'") as cursor:
             return await cursor.fetchall()
 
-# 🆕 Обновление статуса на 'seller'
 async def approve_user_status(telegram_id):
     async with aiosqlite.connect("king_tabak.db") as db:
         await db.execute("UPDATE users SET status = 'seller' WHERE telegram_id = ?", (telegram_id,))
@@ -602,13 +601,42 @@ async def auto_sync_worker():
             if m and y: await process_and_save_sheet(int(m), int(y), is_auto=True)
         except: pass
 
+# --- КЛАВИАТУРЫ ---
 def get_main_menu(is_admin=False):
     kb = [
         [KeyboardButton(text="📅 Мои смены"), KeyboardButton(text="⏰ Ближайшая смена")],
         [KeyboardButton(text="💰 Зарплата"), KeyboardButton(text="👤 Личный кабинет")],
-        [KeyboardButton(text="🚨 Свободные смены"), KeyboardButton(text="🗺 Точки")] # Точки для всех!
+        [KeyboardButton(text="🚨 Свободные смены"), KeyboardButton(text="🗺 Точки")]
     ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True, is_persistent=True)
+
+def get_admin_main_menu():
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="⚙️ Админ-панель")]], resize_keyboard=True, is_persistent=True)
+
+def get_admin_actions_menu():
+    kb = [
+        [KeyboardButton(text="➕ Добавить смену"), KeyboardButton(text="❌ Удалить смену")],
+        [KeyboardButton(text="👥 Список продавцов"), KeyboardButton(text="❌ Удалить пользователя")],
+        [KeyboardButton(text="✅ Утвердить продавца"), KeyboardButton(text="📢 broadcast")],
+        [KeyboardButton(text="⚡ Авто-синхронизация"), KeyboardButton(text="🔄 Загрузить вручную")],
+        [KeyboardButton(text="🗺 Точки"), KeyboardButton(text="🚨 Свободные смены")]
+    ]
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True, is_persistent=True)
+
+def get_broadcast_audience_menu():
+    kb = [
+        [KeyboardButton(text="👥 Все"), KeyboardButton(text="🙎 Пользователи")],
+        [KeyboardButton(text="✅ Подтвержденные"), KeyboardButton(text="👑 Админы")],
+        [KeyboardButton(text="❌ Отмена")]
+    ]
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
+
+def get_broadcast_confirm_menu():
+    kb = [
+        [KeyboardButton(text="✅ Подтвердить"), KeyboardButton(text="✏️ Редактировать")],
+        [KeyboardButton(text="❌ Отмена")]
+    ]
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
 def get_salary_menu():
     return ReplyKeyboardMarkup(keyboard=[
@@ -626,25 +654,14 @@ def get_cabinet_menu():
 def get_cancel_point_menu():
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="🔙 Назад в меню")]], resize_keyboard=True)
 
-def get_start_inline_kb():
-    builder = InlineKeyboardBuilder()
-    builder.button(text="👤 Пользователь", callback_data="role_seller") # Переименовал для UX
-    builder.button(text="👑 Админ", callback_data="role_admin")
-    builder.adjust(2)
-    return builder.as_markup()
+def get_start_menu():
+    kb = [
+        [KeyboardButton(text="👤 Пользователь")],
+        [KeyboardButton(text="👑 Админ")]
+    ]
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
-def get_admin_inline_kb():
-    builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Добавить смену", callback_data="adm_add_shift")
-    builder.button(text="❌ Удалить смену", callback_data="adm_delete_shift")
-    builder.button(text="❌ Удалить пользователя", callback_data="adm_delete_user")
-    builder.button(text="👥 Список продавцов", callback_data="adm_list_sellers") 
-    builder.button(text="✅ Утвердить продавца", callback_data="adm_approve_seller") # НОВАЯ КНОПКА
-    builder.button(text="⚡ Авто-синхронизация", callback_data="adm_toggle_auto")
-    builder.button(text="🔄 Загрузить вручную", callback_data="adm_import_gsheet")
-    builder.button(text="🔙 Закрыть меню", callback_data="adm_back")
-    builder.adjust(1)
-    return builder.as_markup()
+# --- ОБРАБОТЧИКИ ---
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message, state: FSMContext):
@@ -654,45 +671,32 @@ async def cmd_start(message: types.Message, state: FSMContext):
         name, role, status = user
         try: rate_val = int(role)
         except: rate_val = 0
-        is_admin = bool(await get_admin(message.from_user.id))
         sched_info = await get_schedule_text()
-        await message.answer(f"Привет!\nРасписание: <b>{sched_info}</b>\nТвоя ставка: <b>{rate_val} ₽</b>.", reply_markup=get_main_menu(is_admin), parse_mode="HTML")
+        await message.answer(f"Привет!\nРасписание: <b>{sched_info}</b>\nТвоя ставка: <b>{rate_val} ₽</b>.", reply_markup=get_main_menu(), parse_mode="HTML")
         return
 
     admin = await get_admin(message.from_user.id)
     if admin:
-        await message.answer(f"Привет, {admin[0]}!", reply_markup=get_admin_inline_kb())
+        await message.answer(f"Привет, {admin[0]}!", reply_markup=get_admin_main_menu())
         return
 
-    await message.answer("Привет! Я бот расписания сети Кинг Табак.\n\n<b>Кто ты?</b>", reply_markup=get_start_inline_kb(), parse_mode="HTML")
+    await message.answer("Привет! Я бот расписания сети Кинг Табак.\n\n<b>Кто ты?</b>", reply_markup=get_start_menu(), parse_mode="HTML")
 
-@dp.callback_query(F.data == "role_seller")
-async def cb_role_seller(callback: types.CallbackQuery, state: FSMContext):
-    builder = InlineKeyboardBuilder()
-    builder.button(text="🔙 Назад", callback_data="role_back")
-    await callback.message.edit_text("Напиши свою <b>Фамилию</b> (как в таблице):", reply_markup=builder.as_markup(), parse_mode="HTML")
+@dp.message(F.text == "👤 Пользователь")
+async def btn_role_seller(message: types.Message, state: FSMContext):
+    await message.answer("Напиши свою <b>Фамилию</b> (как в таблице):", parse_mode="HTML")
     await state.set_state(RegState.waiting_for_name)
-    await callback.answer()
 
-@dp.callback_query(F.data == "role_admin")
-async def cb_role_admin(callback: types.CallbackQuery, state: FSMContext):
-    builder = InlineKeyboardBuilder()
-    builder.button(text="🔙 Назад", callback_data="role_back")
-    await callback.message.edit_text("Введи <b>специальный код администратора</b>:", reply_markup=builder.as_markup(), parse_mode="HTML")
+@dp.message(F.text == "👑 Админ")
+async def btn_role_admin(message: types.Message, state: FSMContext):
+    await message.answer("Введи <b>специальный код администратора</b>:", parse_mode="HTML")
     await state.set_state(AuthState.waiting_for_code)
-    await callback.answer()
-
-@dp.callback_query(F.data == "role_back")
-async def cb_role_back(callback: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await callback.message.edit_text("Привет! Я бот расписания сети Кинг Табак.\n\n<b>Кто ты?</b>", reply_markup=get_start_inline_kb(), parse_mode="HTML")
-    await callback.answer()
 
 @dp.message(F.text == "👑 Войти как админ")
 async def btn_login_as_admin(message: types.Message, state: FSMContext):
     admin = await get_admin(message.from_user.id)
     if admin:
-        await message.answer(f"Ты уже авторизован как {admin[0]}!", reply_markup=get_admin_inline_kb())
+        await message.answer(f"Ты уже авторизован как {admin[0]}!", reply_markup=get_admin_main_menu())
         return
     await message.answer("Введи <b>специальный код администратора</b>:", parse_mode="HTML")
     await state.set_state(AuthState.waiting_for_code)
@@ -701,20 +705,16 @@ async def btn_login_as_admin(message: types.Message, state: FSMContext):
 async def process_admin_code(message: types.Message, state: FSMContext):
     code = message.text.strip()
     if code not in ADMIN_CODES:
-        builder = InlineKeyboardBuilder()
-        builder.button(text="🔙 Назад", callback_data="role_back")
-        await message.answer("❌ Неверный код администратора. Попробуй еще раз или вернись назад.", reply_markup=builder.as_markup())
+        await message.answer("❌ Неверный код администратора. Попробуй еще раз.")
         return
     name = ADMIN_CODES[code]
     bound_admin = await get_admin_by_code(code)
     if bound_admin and bound_admin[0] != message.from_user.id:
-        builder = InlineKeyboardBuilder()
-        builder.button(text="🔙 Назад", callback_data="role_back")
-        await message.answer("❌ Этот код уже привязан к другому аккаунту!", reply_markup=builder.as_markup())
+        await message.answer("❌ Этот код уже привязан к другому аккаунту!")
         await state.clear()
         return
     await save_admin(message.from_user.id, name, code)
-    await message.answer(f"Привет, {name}! Ты успешно авторизован.", reply_markup=get_admin_inline_kb())
+    await message.answer(f"Привет, {name}! Ты успешно авторизован.", reply_markup=get_admin_main_menu())
     await state.clear()
 
 @dp.message(Command("admin"))
@@ -725,7 +725,11 @@ async def cmd_admin(message: types.Message, state: FSMContext):
         await state.set_state(AuthState.waiting_for_code)
         return
     await state.clear()
-    await message.answer("⚙️ <b>Админ-панель</b>", reply_markup=get_admin_inline_kb(), parse_mode="HTML")
+    await message.answer("⚙️ <b>Админ-панель</b>", reply_markup=get_admin_actions_menu(), parse_mode="HTML")
+
+@dp.message(F.text == "⚙️ Админ-панель")
+async def btn_open_admin_panel(message: types.Message):
+    await message.answer("⚙️ <b>Админ-панель</b>", reply_markup=get_admin_actions_menu(), parse_mode="HTML")
 
 @dp.message(RegState.waiting_for_name)
 async def process_name(message: types.Message, state: FSMContext):
@@ -752,9 +756,7 @@ async def process_name(message: types.Message, state: FSMContext):
                         break
 
     if not matched_name:
-        builder = InlineKeyboardBuilder()
-        builder.button(text="🔙 Назад", callback_data="role_back")
-        await msg.edit_text("❌ <b>Что-то пошло не так.</b>\nФамилия не найдена в расписании.", reply_markup=builder.as_markup(), parse_mode="HTML")
+        await msg.edit_text("❌ <b>Что-то пошло не так.</b>\nФамилия не найдена в расписании.", parse_mode="HTML")
         return
 
     await msg.edit_text(f"✅ <b>Успешная регистрация!</b>\nТвоя фамилия найдена: {matched_name}")
@@ -769,19 +771,18 @@ async def process_role(message: types.Message, state: FSMContext):
     role = message.text.replace(" ₽", "")
     user_data = await state.get_data()
     name = user_data.get("name")
-    await save_user(message.from_user.id, name, role) # Тут статус станет 'user'
+    await save_user(message.from_user.id, name, role)
     m, y = await get_setting("last_loaded_month"), await get_setting("last_loaded_year")
     if m and y:
         await message.answer("⏳ Подгружаю смены...")
         await process_and_save_sheet(int(m), int(y), is_auto=False, notify_users=False)
-    await message.answer(f"Регистрация завершена!\nФамилия: {name}\nТвоя ставка: <b>{role} ₽</b>", reply_markup=get_main_menu(False), parse_mode="HTML")
+    await message.answer(f"Регистрация завершена!\nФамилия: {name}\nТвоя ставка: <b>{role} ₽</b>", reply_markup=get_main_menu(), parse_mode="HTML")
     await state.clear()
 
 @dp.message(F.text == "🔙 Назад в меню")
 async def cmd_back_to_main(message: types.Message, state: FSMContext):
     await state.clear()
-    is_admin = bool(await get_admin(message.from_user.id))
-    await message.answer("Главное меню:", reply_markup=get_main_menu(is_admin))
+    await message.answer("Главное меню:", reply_markup=get_main_menu())
 
 @dp.message(F.text == "🚨 Свободные смены")
 async def btn_free_shifts(message: types.Message):
@@ -815,12 +816,11 @@ async def btn_free_shifts(message: types.Message):
     else:
         await msg.edit_text(text, parse_mode="HTML")
 
-# 🆕 ОБНОВЛЕННЫЙ ОБРАБОТЧИК ТОЧЕК (С ПРОВЕРКОЙ СТАТУСА)
 @dp.message(F.text == "🗺 Точки")
 async def btn_points(message: types.Message, state: FSMContext):
     is_admin = bool(await get_admin(message.from_user.id))
     if is_admin:
-        await message.answer("Введи сокращенное название точки (например: Н27, Л44):", reply_markup=get_cancel_point_menu())
+        await message.answer("Введи сокращенное название точки (например: Н27, Л44):", reply_markup=get_admin_actions_menu())
         await state.set_state(PointState.waiting_for_query)
         return
         
@@ -828,16 +828,14 @@ async def btn_points(message: types.Message, state: FSMContext):
     if user:
         name, role, status = user
         if status == 'seller':
-            await message.answer("Введи сокращенное название точки (например: Н27, Л44):", reply_markup=get_cancel_point_menu())
+            await message.answer("Введи сокращенное название точки (например: Н27, Л44):", reply_markup=get_main_menu())
             await state.set_state(PointState.waiting_for_query)
             return
             
-    # Если это обычный user или его нет в базе
     await message.answer("Для просмотра точек необходимо подтверждение. Для подтверждения отпишите в лс Захару Мерзлякову в Яндекс Телемосте")
 
 @dp.message(PointState.waiting_for_query)
 async def process_point_query(message: types.Message, state: FSMContext):
-    # Двойная проверка на всякий случай
     is_admin = bool(await get_admin(message.from_user.id))
     user = await get_user(message.from_user.id)
     if not is_admin and (not user or user[2] != 'seller'):
@@ -855,7 +853,11 @@ async def process_point_query(message: types.Message, state: FSMContext):
                 f"🚇 <b>Ветка:</b> {pt['line']}\n"
                 f"🚉 <b>Станция:</b> {pt['station']}\n"
                 f"💬 <b>Чат:</b> {pt['chat']}")
-        await message.answer(text, parse_mode="HTML", reply_markup=get_main_menu(is_admin))
+        
+        if "extra" in pt:
+            text += f"\n{pt['extra']}"
+            
+        await message.answer(text, parse_mode="HTML", reply_markup=get_admin_actions_menu() if is_admin else get_main_menu())
     else:
         await message.answer(f"❌ Точка <b>{query}</b> не найдена в базе. Проверь название.", parse_mode="HTML")
         
@@ -895,36 +897,7 @@ async def btn_next_shift(message: types.Message):
     
     date_str, s_type, addr, repl, repl_by = shift
     text = (f"⏰ <b>Ближайшая смена:</b>\n\n📆 {date_str}\n🕒 {s_type}\n📍 {addr}\n🔄 Сменяешь: {repl}\n👤 Сменяет: {repl_by}")
-    
-    # Инлайн кнопка для всех, но обработчик проверит права
-    builder = InlineKeyboardBuilder()
-    builder.button(text="🗺 Инфо о точке", callback_data=f"point_info_{addr}")
-    await message.answer(text, parse_mode="HTML", reply_markup=builder.as_markup())
-
-@dp.callback_query(F.data.startswith("point_info_"))
-async def cb_point_info(callback: types.CallbackQuery):
-    is_admin = bool(await get_admin(callback.from_user.id))
-    if not is_admin:
-        user = await get_user(callback.from_user.id)
-        if not user or user[2] != 'seller':
-            await callback.answer("Для просмотра точек необходимо подтверждение. Для подтверждения отпишите в лс Захару Мерзлякову в Яндекс Телемосте", show_alert=True)
-            return
-        
-    query = callback.data.replace("point_info_", "").strip().replace('\xa0', ' ')
-    key, pt = get_point_info(query)
-    
-    if pt:
-        text = (f"🗺 <b>Информация о точке {key}</b>\n\n"
-                f"🏢 <b>Название:</b> {pt['full']}\n"
-                f"📍 <b>Адрес:</b> {pt['address']}\n"
-                f"🚇 <b>Ветка:</b> {pt['line']}\n"
-                f"🚉 <b>Станция:</b> {pt['station']}\n"
-                f"💬 <b>Чат:</b> {pt['chat']}")
-        await callback.message.answer(text, parse_mode="HTML")
-    else:
-        await callback.message.answer(f"❌ Информация о точке <b>{query}</b> пока не добавлена в базу.", parse_mode="HTML")
-    
-    await callback.answer()
+    await message.answer(text, parse_mode="HTML")
 
 @dp.message(F.text == "💰 Зарплата")
 async def btn_salary(message: types.Message):
@@ -1026,250 +999,12 @@ async def process_change_name(message: types.Message, state: FSMContext):
     await msg.edit_text(f"✅ Фамилия изменена на <b>{matched_name}</b>!", reply_markup=get_main_menu(is_admin), parse_mode="HTML")
     await state.clear()
 
-@dp.callback_query(F.data == "adm_back")
-async def cb_adm_back(callback: types.CallbackQuery):
-    await callback.message.delete()
-    await callback.answer()
+# --- АДМИН ФУНКЦИИ (КНОПКИ) ---
 
-@dp.callback_query(F.data == "adm_toggle_auto")
-async def cb_adm_toggle_auto(callback: types.CallbackQuery, state: FSMContext):
-    m = await get_setting("sync_month")
-    if m:
-        await set_setting("sync_month", ""); await set_setting("sync_year", "")
-        await callback.message.edit_text("❌ Автосинхронизация выключена.", reply_markup=get_admin_inline_kb())
-    else:
-        await callback.message.edit_text("Введи месяц и год (напр. 10 2026):")
-        await state.set_state(AutoSyncState.waiting_for_sync_date)
-    await callback.answer()
-
-@dp.message(AutoSyncState.waiting_for_sync_date)
-async def process_auto_date(message: types.Message, state: FSMContext):
-    try:
-        m, y = map(int, message.text.split())
-        await set_setting("sync_month", str(m)); await set_setting("sync_year", str(y))
-        _, msg = await process_and_save_sheet(m, y, is_auto=False)
-        await message.answer(f"✅ Автосинхронизация на {m:02d}.{y}\n{msg}", reply_markup=get_admin_inline_kb())
-    except: await message.answer("Ошибка формата.")
-    await state.clear()
-
-@dp.callback_query(F.data == "adm_import_gsheet")
-async def cb_adm_import(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Введи месяц и год (напр. 10 2026):")
-    await state.set_state(ImportState.waiting_for_gsheet_date)
-    await callback.answer()
-
-@dp.message(ImportState.waiting_for_gsheet_date)
-async def process_import_date(message: types.Message, state: FSMContext):
-    try: m, y = map(int, message.text.split())
-    except: return await message.answer("Ошибка формата.")
-    await message.answer("⏳ Скачиваю...")
-    _, msg = await process_and_save_sheet(m, y, is_auto=False)
-    await message.answer(msg, reply_markup=get_admin_inline_kb())
-    await state.clear()
-
-# 🆕 УТВЕРЖДЕНИЕ ПРОДАВЦА
-@dp.callback_query(F.data == "adm_approve_seller")
-async def cb_adm_approve_seller(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS and not await get_admin(callback.from_user.id):
-        await callback.answer("Нет прав.", show_alert=True)
-        return
-        
-    unapproved = await get_unapproved_users()
-    if not unapproved:
-        await callback.message.edit_text("Все пользователи уже подтверждены. Список пуст.", reply_markup=get_admin_inline_kb())
-        return
-        
-    builder = InlineKeyboardBuilder()
-    for uid, name in unapproved:
-        builder.button(text=f"✅ {name}", callback_data=f"approve_{uid}")
-    builder.button(text="🔙 Назад", callback_data="admin_panel")
-    builder.adjust(1)
-    
-    await callback.message.edit_text("Нажми на фамилию, чтобы подтвердить пользователя как продавца:", reply_markup=builder.as_markup())
-    await callback.answer()
-
-@dp.callback_query(F.data.startswith("approve_"))
-async def cb_approve_user(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS and not await get_admin(callback.from_user.id):
-        return
-        
-    target_id = int(callback.data.split("_")[1])
-    await approve_user_status(target_id)
-    
-    # Уведомление юзеру
-    try:
-        await bot.send_message(target_id, "🎉 <b>Твой аккаунт подтвержден администратором!</b>\n\nТеперь тебе доступна кнопка «🗺 Точки».", parse_mode="HTML")
-    except: pass
-    
-    # Перерисовываем список
-    unapproved = await get_unapproved_users()
-    if not unapproved:
-        await callback.message.edit_text("✅ Все пользователи подтверждены!", reply_markup=get_admin_inline_kb())
-    else:
-        builder = InlineKeyboardBuilder()
-        for uid, name in unapproved:
-            builder.button(text=f"✅ {name}", callback_data=f"approve_{uid}")
-        builder.button(text="🔙 Назад", callback_data="admin_panel")
-        builder.adjust(1)
-        await callback.message.edit_text("Нажми на фамилию, чтобы подтвердить пользователя как продавца:", reply_markup=builder.as_markup())
-        
-    await callback.answer()
-
-@dp.callback_query(F.data == "adm_list_sellers")
-async def cb_adm_list_sellers(callback: types.CallbackQuery):
-    if callback.from_user.id not in ADMIN_IDS and not await get_admin(callback.from_user.id):
-        await callback.answer("Нет прав.", show_alert=True)
-        return
-        
-    async with aiosqlite.connect("king_tabak.db") as db:
-        async with db.execute("SELECT name FROM valid_names") as cursor:
-            all_names = [row[0] for row in await cursor.fetchall()]
-            
-        async with db.execute("SELECT name FROM users") as cursor:
-            registered_users = [row[0].lower() for row in await cursor.fetchall()]
-            
-    if not all_names:
-        builder = InlineKeyboardBuilder()
-        builder.button(text="➕ Внести фамилию", callback_data="adm_add_name")
-        builder.button(text="🔙 Назад", callback_data="admin_panel")
-        await callback.message.edit_text("Список пуст. Сначала загрузите расписание или добавьте вручную.", reply_markup=builder.as_markup())
-        return
-
-    reg_names = []
-    unreg_names = []
-    
-    for name in all_names:
-        is_reg = any(name.lower() in reg or reg in name.lower() for reg in registered_users)
-        if is_reg:
-            reg_names.append(name)
-        else:
-            unreg_names.append(name)
-            
-    reg_names.sort()
-    unreg_names.sort()
-    
-    text = "👥 <b>Список продавцов:</b>\n\n"
-    if reg_names:
-        text += "<b>✅ Зарегистрированы:</b>\n"
-        for name in reg_names:
-            text += f"• {name}\n"
-        text += "\n"
-    
-    if unreg_names:
-        text += "<b>❌ Не зарегистрированы:</b>\n"
-        for name in unreg_names:
-            text += f"• {name}\n"
-
-    builder = InlineKeyboardBuilder()
-    builder.button(text="➕ Внести фамилию", callback_data="adm_add_name")
-    builder.button(text="➖ Исключить фамилию", callback_data="adm_remove_name")
-    builder.button(text="🔙 Назад", callback_data="admin_panel")
-    builder.adjust(2, 1)
-
-    if len(text) > 4000:
-        parts = [text[i:i+4000] for i in range(0, len(text), 4000)]
-        for part in parts:
-            await callback.message.answer(part, parse_mode="HTML")
-        await callback.message.answer("Управление списком:", reply_markup=builder.as_markup())
-        await callback.message.delete()
-    else:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=builder.as_markup())
-        
-    await callback.answer()
-
-@dp.callback_query(F.data == "adm_add_name")
-async def cb_adm_add_name(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Введи фамилию, которую нужно внести в список (в неавторизованные):")
-    await state.set_state(SellerListState.waiting_for_add_name)
-    await callback.answer()
-
-@dp.message(SellerListState.waiting_for_add_name)
-async def process_add_name(message: types.Message, state: FSMContext):
-    new_name = message.text.strip().replace('\xa0', ' ')
-    async with aiosqlite.connect("king_tabak.db") as db:
-        await db.execute("INSERT OR IGNORE INTO valid_names (name) VALUES (?)", (new_name,))
-        await db.commit()
-    
-    await message.answer(f"✅ Фамилия <b>{new_name}</b> добавлена в базу неавторизованных.", parse_mode="HTML")
-    await state.clear()
-    await cb_adm_list_sellers(message)
-
-@dp.callback_query(F.data == "adm_remove_name")
-async def cb_adm_remove_name(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Введи фамилию, которую нужно исключить из базы:")
-    await state.set_state(SellerListState.waiting_for_remove_name)
-    await callback.answer()
-
-@dp.message(SellerListState.waiting_for_remove_name)
-async def process_remove_name(message: types.Message, state: FSMContext):
-    rem_name = message.text.strip().replace('\xa0', ' ')
-    async with aiosqlite.connect("king_tabak.db") as db:
-        await db.execute("DELETE FROM valid_names WHERE LOWER(name) LIKE ?", (f"%{rem_name.lower()}%",))
-        await db.commit()
-    
-    await message.answer(f"✅ Фамилия <b>{rem_name}</b> удалена из базы.", parse_mode="HTML")
-    await state.clear()
-    await cb_adm_list_sellers(message)
-
-@dp.callback_query(F.data == "adm_delete_user")
-async def cb_adm_del_user(callback: types.CallbackQuery, state: FSMContext):
-    users = await get_all_users()
-    text = "Пользователи:\n" + "\n".join([f"• {u[1]} ({u[2]}₽)" for u in users])
-    await callback.message.edit_text(f"{text}\n\nВведи фамилию для удаления (или 'Отмена'):")
-    await state.set_state(DeleteUserState.waiting_for_name)
-    await callback.answer()
-
-@dp.message(DeleteUserState.waiting_for_name)
-async def process_del_user(message: types.Message, state: FSMContext):
-    if message.text.lower() == "отмена": return await cmd_admin(message, state)
-    user = await get_user_by_name(message.text.strip())
-    if user:
-        await delete_user_from_db(user[0])
-        await message.answer(f"✅ {user[1]} удален.", reply_markup=get_admin_inline_kb())
-    else: await message.answer("Не найден.", reply_markup=get_admin_inline_kb())
-    await state.clear()
-
-@dp.callback_query(F.data == "adm_delete_shift")
-async def cb_adm_del_shift(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Введи фамилию сотрудника для удаления смены:")
-    await state.set_state(DeleteShiftState.waiting_for_name)
-    await callback.answer()
-
-@dp.message(DeleteShiftState.waiting_for_name)
-async def process_del_shift_name(message: types.Message, state: FSMContext):
-    user = await get_user_by_name(message.text.strip())
-    if not user: return await message.answer("Не найден.")
-    await state.update_data(target_id=user[0])
-    await message.answer("Введи месяц и год смены (напр. 10 2026):")
-    await state.set_state(DeleteShiftState.waiting_for_month)
-
-@dp.message(DeleteShiftState.waiting_for_month)
-async def process_del_shift_month(message: types.Message, state: FSMContext):
-    try: m, y = map(int, message.text.split())
-    except: return await message.answer("Ошибка формата.")
-    data = await state.get_data()
-    shifts = await get_user_shifts_by_month(data['target_id'], f"{y}-{m:02d}")
-    if not shifts: return await message.answer("Смен нет.", reply_markup=get_admin_inline_kb())
-    
-    kb = [[KeyboardButton(text=f"Удалить {s[1]} ({s[2]})")] for s in shifts]
-    kb.append([KeyboardButton(text="🔙 Назад в меню")])
-    btn_map = {f"Удалить {s[1]} ({s[2]})": s[0] for s in shifts}
-    await state.update_data(btn_map=btn_map)
-    await message.answer("Выбери смену:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
-
-@dp.message(F.text.startswith("Удалить "))
-async def process_del_shift_confirm(message: types.Message, state: FSMContext):
-    data = await state.get_data()
-    if message.text in data.get('btn_map', {}):
-        await delete_shift_by_id(data['btn_map'][message.text])
-        await message.answer("✅ Смена удалена.", reply_markup=get_admin_inline_kb())
-        await state.clear()
-
-@dp.callback_query(F.data == "adm_add_shift")
-async def cb_adm_add_shift(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.edit_text("Введи фамилию сотрудника:")
+@dp.message(F.text == "➕ Добавить смену")
+async def btn_adm_add_shift(message: types.Message, state: FSMContext):
+    await message.answer("Введи фамилию сотрудника:")
     await state.set_state(AddShiftState.waiting_for_user)
-    await callback.answer()
 
 @dp.message(AddShiftState.waiting_for_user)
 async def process_add_shift_user(message: types.Message, state: FSMContext):
@@ -1310,7 +1045,290 @@ async def process_add_shift_repl_by(message: types.Message, state: FSMContext):
         await db.execute("INSERT INTO shifts (user_id, date, shift_type, address, replaces, replaced_by) VALUES (?, ?, ?, ?, ?, ?)",
                          (data['target_id'], data['date'], data['s_type'], data['addr'], data['repl'], message.text))
         await db.commit()
-    await message.answer("✅ Смена добавлена!", reply_markup=get_admin_inline_kb())
+    await message.answer("✅ Смена добавлена!", reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "❌ Удалить смену")
+async def btn_adm_delete_shift(message: types.Message, state: FSMContext):
+    await message.answer("Введи фамилию сотрудника для удаления смены:")
+    await state.set_state(DeleteShiftState.waiting_for_name)
+
+@dp.message(DeleteShiftState.waiting_for_name)
+async def process_del_shift_name(message: types.Message, state: FSMContext):
+    user = await get_user_by_name(message.text.strip())
+    if not user: return await message.answer("Не найден.")
+    await state.update_data(target_id=user[0])
+    await message.answer("Введи месяц и год смены (напр. 10 2026):")
+    await state.set_state(DeleteShiftState.waiting_for_month)
+
+@dp.message(DeleteShiftState.waiting_for_month)
+async def process_del_shift_month(message: types.Message, state: FSMContext):
+    try: m, y = map(int, message.text.split())
+    except: return await message.answer("Ошибка формата.")
+    data = await state.get_data()
+    shifts = await get_user_shifts_by_month(data['target_id'], f"{y}-{m:02d}")
+    if not shifts: return await message.answer("Смен нет.", reply_markup=get_admin_actions_menu())
+    
+    kb = [[KeyboardButton(text=f"Удалить {s[1]} ({s[2]})")] for s in shifts]
+    btn_map = {f"Удалить {s[1]} ({s[2]})": s[0] for s in shifts}
+    await state.update_data(btn_map=btn_map)
+    await message.answer("Выбери смену:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+
+@dp.message(F.text.startswith("Удалить "))
+async def process_del_shift_confirm(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    if message.text in data.get('btn_map', {}):
+        await delete_shift_by_id(data['btn_map'][message.text])
+        await message.answer("✅ Смена удалена.", reply_markup=get_admin_actions_menu())
+        await state.clear()
+
+@dp.message(F.text == "👥 Список продавцов")
+async def btn_adm_list_sellers(message: types.Message):
+    async with aiosqlite.connect("king_tabak.db") as db:
+        async with db.execute("SELECT name FROM valid_names") as cursor:
+            all_names = [row[0] for row in await cursor.fetchall()]
+            
+        async with db.execute("SELECT name FROM users") as cursor:
+            registered_users = [row[0].lower() for row in await cursor.fetchall()]
+            
+    if not all_names:
+        return await message.answer("Список пуст. Сначала загрузите расписание.", reply_markup=get_admin_actions_menu())
+
+    reg_names, unreg_names = [], []
+    for name in all_names:
+        is_reg = any(name.lower() in reg or reg in name.lower() for reg in registered_users)
+        if is_reg: reg_names.append(name)
+        else: unreg_names.append(name)
+            
+    reg_names.sort()
+    unreg_names.sort()
+    
+    text = "👥 <b>Список продавцов:</b>\n\n"
+    if reg_names:
+        text += "<b>✅ Зарегистрированы:</b>\n" + "\n".join(f"• {n}" for n in reg_names) + "\n\n"
+    if unreg_names:
+        text += "<b>❌ Не зарегистрированы:</b>\n" + "\n".join(f"• {n}" for n in unreg_names)
+
+    kb = [[KeyboardButton(text="➕ Внести фамилию"), KeyboardButton(text="➖ Исключить фамилию")]]
+    await message.answer(text[:4000], parse_mode="HTML", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+
+@dp.message(F.text == "➕ Внести фамилию")
+async def btn_adm_add_name(message: types.Message, state: FSMContext):
+    await message.answer("Введи фамилию, которую нужно внести в список:")
+    await state.set_state(SellerListState.waiting_for_add_name)
+
+@dp.message(SellerListState.waiting_for_add_name)
+async def process_add_name(message: types.Message, state: FSMContext):
+    new_name = message.text.strip().replace('\xa0', ' ')
+    async with aiosqlite.connect("king_tabak.db") as db:
+        await db.execute("INSERT OR IGNORE INTO valid_names (name) VALUES (?)", (new_name,))
+        await db.commit()
+    
+    await message.answer(f"✅ Фамилия <b>{new_name}</b> добавлена.", parse_mode="HTML", reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "➖ Исключить фамилию")
+async def btn_adm_remove_name(message: types.Message, state: FSMContext):
+    await message.answer("Введи фамилию, которую нужно исключить из базы:")
+    await state.set_state(SellerListState.waiting_for_remove_name)
+
+@dp.message(SellerListState.waiting_for_remove_name)
+async def process_remove_name(message: types.Message, state: FSMContext):
+    rem_name = message.text.strip().replace('\xa0', ' ')
+    async with aiosqlite.connect("king_tabak.db") as db:
+        await db.execute("DELETE FROM valid_names WHERE LOWER(name) LIKE ?", (f"%{rem_name.lower()}%",))
+        await db.commit()
+    
+    await message.answer(f"✅ Фамилия <b>{rem_name}</b> удалена.", parse_mode="HTML", reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "❌ Удалить пользователя")
+async def btn_adm_delete_user(message: types.Message, state: FSMContext):
+    users = await get_all_users()
+    text = "Пользователи:\n" + "\n".join([f"• {u[1]} ({u[2]}₽)" for u in users])
+    await message.answer(f"{text}\n\nВведи фамилию для удаления (или 'Отмена'):")
+    await state.set_state(DeleteUserState.waiting_for_name)
+
+@dp.message(DeleteUserState.waiting_for_name)
+async def process_del_user(message: types.Message, state: FSMContext):
+    if message.text.lower() == "отмена": 
+        await message.answer("Отменено.", reply_markup=get_admin_actions_menu())
+        await state.clear()
+        return
+    user = await get_user_by_name(message.text.strip())
+    if user:
+        await delete_user_from_db(user[0])
+        await message.answer(f"✅ {user[1]} удален.", reply_markup=get_admin_actions_menu())
+    else: 
+        await message.answer("Не найден.", reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "✅ Утвердить продавца")
+async def btn_adm_approve_seller(message: types.Message):
+    unapproved = await get_unapproved_users()
+    if not unapproved:
+        return await message.answer("Все пользователи уже подтверждены.", reply_markup=get_admin_actions_menu())
+        
+    kb = []
+    row = []
+    for uid, name in unapproved:
+        row.append(KeyboardButton(text=f"✅ {name}"))
+        if len(row) == 2:
+            kb.append(row)
+            row = []
+    if row: kb.append(row)
+    
+    await message.answer("Нажми на фамилию, чтобы подтвердить пользователя:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+
+@dp.message(F.text.startswith("✅ "))
+async def process_approve_user(message: types.Message, state: FSMContext):
+    target_name = message.text.replace("✅ ", "").strip()
+    user = await get_user_by_name(target_name)
+    if not user:
+        return await message.answer("Пользователь не найден.", reply_markup=get_admin_actions_menu())
+        
+    await approve_user_status(user[0])
+    try:
+        await bot.send_message(user[0], "🎉 <b>Твой аккаунт подтвержден администратором!</b>\n\nТеперь тебе доступна кнопка «🗺 Точки».", parse_mode="HTML")
+    except: pass
+    
+    await message.answer(f"✅ Пользователь {target_name} подтвержден.", reply_markup=get_admin_actions_menu())
+
+@dp.message(F.text == "⚡ Авто-синхронизация")
+async def btn_adm_toggle_auto(message: types.Message, state: FSMContext):
+    m = await get_setting("sync_month")
+    if m:
+        await set_setting("sync_month", ""); await set_setting("sync_year", "")
+        await message.answer("❌ Автосинхронизация выключена.", reply_markup=get_admin_actions_menu())
+    else:
+        await message.answer("Введи месяц и год (напр. 10 2026):")
+        await state.set_state(AutoSyncState.waiting_for_sync_date)
+
+@dp.message(AutoSyncState.waiting_for_sync_date)
+async def process_auto_date(message: types.Message, state: FSMContext):
+    try:
+        m, y = map(int, message.text.split())
+        await set_setting("sync_month", str(m)); await set_setting("sync_year", str(y))
+        _, msg = await process_and_save_sheet(m, y, is_auto=False)
+        await message.answer(f"✅ Автосинхронизация на {m:02d}.{y}\n{msg}", reply_markup=get_admin_actions_menu())
+    except: 
+        await message.answer("Ошибка формата.", reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "🔄 Загрузить вручную")
+async def btn_adm_import_gsheet(message: types.Message, state: FSMContext):
+    await message.answer("Введи месяц и год (напр. 10 2026):")
+    await state.set_state(ImportState.waiting_for_gsheet_date)
+
+@dp.message(ImportState.waiting_for_gsheet_date)
+async def process_import_date(message: types.Message, state: FSMContext):
+    try: m, y = map(int, message.text.split())
+    except: return await message.answer("Ошибка формата.")
+    await message.answer("⏳ Скачиваю...")
+    _, msg = await process_and_save_sheet(m, y, is_auto=False)
+    await message.answer(msg, reply_markup=get_admin_actions_menu())
+    await state.clear()
+
+@dp.message(F.text == "📢 broadcast")
+async def btn_adm_broadcast(message: types.Message, state: FSMContext):
+    await message.answer("Введи текст сообщения для рассылки (или 'Отмена'):")
+    await state.set_state(BroadcastState.waiting_for_text)
+
+@dp.message(BroadcastState.waiting_for_text)
+async def process_broadcast_text(message: types.Message, state: FSMContext):
+    if message.text.lower() == "отмена":
+        await message.answer("Отменено.", reply_markup=get_admin_actions_menu())
+        await state.clear()
+        return
+        
+    text = message.text.strip()
+    await state.update_data(broadcast_text=text)
+    
+    await message.answer("Выбери получателей:", reply_markup=get_broadcast_audience_menu())
+    await state.set_state(BroadcastState.waiting_for_audience)
+
+@dp.message(BroadcastState.waiting_for_audience)
+async def process_broadcast_audience(message: types.Message, state: FSMContext):
+    if message.text == "❌ Отмена":
+        await message.answer("Отменено.", reply_markup=get_admin_actions_menu())
+        await state.clear()
+        return
+        
+    audience_map = {"👥 Все": "all", "🙎 Пользователи": "users", "✅ Подтвержденные": "sellers", "👑 Админы": "admins"}
+    if message.text not in audience_map:
+        return await message.answer("Пожалуйста, выбери из списка.")
+        
+    audience = audience_map[message.text]
+    await state.update_data(broadcast_audience=audience)
+    
+    data = await state.get_data()
+    text = data.get("broadcast_text")
+    
+    admin_name = "Неизвестный"
+    admin = await get_admin(message.from_user.id)
+    if admin: admin_name = admin[0]
+    elif message.from_user.id in ADMIN_IDS: admin_name = "Главный админ"
+        
+    preview = f"📢 <b>Сообщение от администратора {admin_name}</b>\n\n{text}"
+    
+    await message.answer(f"Проверьте объявление перед отправкой:\n\n{preview}", reply_markup=get_broadcast_confirm_menu(), parse_mode="HTML")
+    await state.set_state(BroadcastState.waiting_for_confirm)
+
+@dp.message(BroadcastState.waiting_for_confirm)
+async def process_broadcast_confirm(message: types.Message, state: FSMContext):
+    if message.text == "❌ Отмена":
+        await message.answer("Отменено.", reply_markup=get_admin_actions_menu())
+        await state.clear()
+        return
+    elif message.text == "✏️ Редактировать":
+        await message.answer("Введи текст сообщения для рассылки заново:")
+        await state.set_state(BroadcastState.waiting_for_text)
+        return
+    elif message.text != "✅ Подтвердить":
+        return await message.answer("Пожалуйста, выбери 'Подтвердить' или 'Редактировать'.")
+        
+    data = await state.get_data()
+    text = data.get("broadcast_text")
+    audience = data.get("broadcast_audience")
+    
+    admin_name = "Неизвестный"
+    admin = await get_admin(message.from_user.id)
+    if admin: admin_name = admin[0]
+    elif message.from_user.id in ADMIN_IDS: admin_name = "Главный админ"
+        
+    final_msg = f"📢 <b>Сообщение от администратора {admin_name}</b>\n\n{text}"
+    
+    await message.answer("⏳ Начинаю рассылку...")
+    
+    target_ids = []
+    async with aiosqlite.connect("king_tabak.db") as db:
+        if audience == "all":
+            async with db.execute("SELECT telegram_id FROM users UNION SELECT telegram_id FROM admins") as cur:
+                target_ids = [row[0] for row in await cur.fetchall()]
+        elif audience == "users":
+            async with db.execute("SELECT telegram_id FROM users WHERE status = 'user'") as cur:
+                target_ids = [row[0] for row in await cur.fetchall()]
+        elif audience == "sellers":
+            async with db.execute("SELECT telegram_id FROM users WHERE status = 'seller'") as cur:
+                target_ids = [row[0] for row in await cur.fetchall()]
+        elif audience == "admins":
+            async with db.execute("SELECT telegram_id FROM admins") as cur:
+                target_ids = [row[0] for row in await cur.fetchall()]
+                
+    success = 0
+    failed = 0
+    for uid in target_ids:
+        try:
+            await bot.send_message(uid, final_msg, parse_mode="HTML")
+            success += 1
+        except:
+            failed += 1
+        await asyncio.sleep(0.05)
+        
+    await message.answer(
+        f"✅ <b>Рассылка завершена!</b>\n\nОтправлено: {success}\nЗаблокировали бота: {failed}",
+        reply_markup=get_admin_actions_menu()
+    )
     await state.clear()
 
 async def main():
