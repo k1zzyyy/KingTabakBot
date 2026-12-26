@@ -61,6 +61,13 @@ POINTS_DATA = {
     "К18": {"full": "Кинг Табак (Кирочная 18)", "address": "Кирочная 18", "line": "Красная ветка", "station": "Чернышевская", "chat": "https://yandex.ru/chat/#/join/827d95ed-22fd-4e4d-85fa-314b488a2402"}
 }
 
+def normalize_name(s):
+    if s is None:
+        return ""
+    s = str(s).replace('\xa0', ' ').replace('.', '')
+    s = ' '.join(s.split())
+    return s.strip().lower()
+
 def get_point_info(query):
     query_upper = query.strip().upper()
     if query_upper in POINTS_DATA: return query_upper, POINTS_DATA[query_upper]
@@ -100,7 +107,7 @@ async def fetch_live_names_from_sheet():
                 if col >= len(row): continue
                 val = row[col].strip().replace('\xa0', ' ')
                 if val and val not in ("⬆️", "⬇️", "↑", "↓") and not set(val).issubset({'-', '—', ' '}):
-                    names_dict[val.lower()] = val
+                    names_dict[normalize_name(val)] = val
         return names_dict
     except Exception as e:
         print(f"Ошибка при скачивании таблицы: {e}")
@@ -128,7 +135,7 @@ async def get_free_slots_from_sheet(month, year):
         col_to_day = {i: int(''.join(filter(str.isdigit, str(cell)))) for i, cell in enumerate(rows[header_idx]) if any(c.isdigit() for c in str(cell))}
         
         free_slots = defaultdict(lambda: {"День": [], "Ночь": []})
-        today_date = date.today()
+        today_date = datetime.now(ZoneInfo("Europe/Moscow")).date()
         curr_addr = ""
         
         for row in rows[header_idx + 1:]:
@@ -222,6 +229,9 @@ class AuthState(StatesGroup):
     waiting_for_code = State()
 class RegState(StatesGroup):
     waiting_for_name = State()
+    waiting_for_rate = State()
+class ChangeRateState(StatesGroup):
+    waiting_for_rate = State()
 class PointState(StatesGroup):
     waiting_for_query = State()
 class AddShiftState(StatesGroup):
@@ -240,6 +250,10 @@ class DeleteUserState(StatesGroup):
 class DeleteShiftState(StatesGroup):
     waiting_for_name = State()
     waiting_for_month = State()
+class ConfirmDeleteShiftState(StatesGroup):
+    waiting_for_choice = State()
+class ApproveSellerState(StatesGroup):
+    waiting_for_choice = State()
 class ChangeNameState(StatesGroup):
     waiting_for_new_name = State()
 class TransactionState(StatesGroup):
@@ -248,7 +262,6 @@ class TransactionState(StatesGroup):
 class SellerListState(StatesGroup):
     waiting_for_add_name = State()
     waiting_for_remove_name = State()
-
 class BroadcastState(StatesGroup):
     waiting_for_text = State()
     waiting_for_audience = State()
@@ -308,12 +321,12 @@ async def save_admin(telegram_id, name, code):
         await db.commit()
 
 async def get_user_by_name(name):
-    clean_name = str(name).strip().replace('\xa0', ' ').lower()
+    clean_name = normalize_name(name)
     async with aiosqlite.connect("king_tabak.db") as db:
         async with db.execute("SELECT telegram_id, name FROM users") as cursor:
             all_users = await cursor.fetchall()
             for uid, db_name in all_users:
-                if clean_name in db_name.lower():
+                if normalize_name(db_name) == clean_name:
                     return (uid, db_name)
             return None
 
@@ -500,7 +513,7 @@ async def process_and_save_sheet(month, year, is_auto=False, notify_users=True):
         async with aiosqlite.connect("king_tabak.db") as db:
             async with db.execute("SELECT telegram_id, name FROM users") as cursor:
                 all_users_db = await cursor.fetchall()
-                users_dict = {db_name.lower().strip(): (uid, db_name) for uid, db_name in all_users_db}
+                users_dict = {normalize_name(db_name): (uid, db_name) for uid, db_name in all_users_db}
 
         for row in rows[header_idx + 1:]:
             if len(row) < 2: continue
@@ -515,12 +528,8 @@ async def process_and_save_sheet(month, year, is_auto=False, notify_users=True):
                 val = row[col].strip().replace('\xa0', ' ')
                 if val and val not in ("⬆️", "⬇️", "↑", "↓") and not set(val).issubset({'-', '—', ' '}):
                     all_names.add(val)
-                    clean_val = val.lower()
-                    user_info = None
-                    for db_lower, u_info in users_dict.items():
-                        if db_lower in clean_val or clean_val in db_lower:
-                            user_info = u_info
-                            break
+                    clean_val = normalize_name(val)
+                    user_info = users_dict.get(clean_val)
                     if not user_info: missing_names.add(val)
                     try:
                         parsed_shifts.append({
@@ -736,22 +745,19 @@ async def process_name(message: types.Message, state: FSMContext):
     user_input = message.text.strip().replace('\xa0', ' ')
     msg = await message.answer("⏳ Проверяю фамилию в базе...")
     
-    clean_input = user_input.lower()
+    clean_input = normalize_name(user_input)
     matched_name = None
     
     live_names = await fetch_live_names_from_sheet()
     if live_names is not None:
-        for name_lower, name_orig in live_names.items():
-            if clean_input == name_lower or clean_input in name_lower:
-                matched_name = name_orig
-                break
+        matched_name = live_names.get(clean_input)
                 
     if not matched_name:
         async with aiosqlite.connect("king_tabak.db") as db:
             async with db.execute("SELECT name FROM valid_names") as cursor:
                 db_names = await cursor.fetchall()
                 for (db_name,) in db_names:
-                    if clean_input == db_name.lower() or clean_input in db_name.lower():
+                    if normalize_name(db_name) == clean_input:
                         matched_name = db_name
                         break
 
@@ -764,10 +770,10 @@ async def process_name(message: types.Message, state: FSMContext):
     await state.update_data(name=matched_name)
     kb = [[KeyboardButton(text="2800 ₽"), KeyboardButton(text="3100 ₽"), KeyboardButton(text="3500 ₽")]]
     await message.answer("Выбери свою ставку:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+    await state.set_state(RegState.waiting_for_rate)
 
-@dp.message(F.text.in_(["2800 ₽", "3100 ₽", "3500 ₽"]))
+@dp.message(RegState.waiting_for_rate, F.text.in_(["2800 ₽", "3100 ₽", "3500 ₽"]))
 async def process_role(message: types.Message, state: FSMContext):
-    if await state.get_state() != RegState.waiting_for_name.state: return
     role = message.text.replace(" ₽", "")
     user_data = await state.get_data()
     name = user_data.get("name")
@@ -904,7 +910,7 @@ async def btn_salary(message: types.Message):
     user = await get_user(message.from_user.id)
     if not user: return
     name, role, status = user
-    today = date.today()
+    today = datetime.now(MOSCOW_TZ).date()
     if 10 <= today.day < 25: start, end = today.replace(day=10), today.replace(day=25)
     elif today.day >= 25: start = today.replace(day=25); end = date(today.year+1,1,10) if today.month==12 else date(today.year,today.month+1,10)
     else: start = date(today.year-1,12,25) if today.month==1 else date(today.year,today.month-1,25); end = today.replace(day=10)
@@ -936,7 +942,7 @@ async def btn_add_fine(message: types.Message, state: FSMContext):
 async def process_fine(message: types.Message, state: FSMContext):
     try: amount = int(message.text.strip())
     except: return await message.answer("Ошибка. Введи число.")
-    await add_transaction(message.from_user.id, "fine", amount, date.today().strftime("%Y-%m-%d"))
+    await add_transaction(message.from_user.id, "fine", amount, datetime.now(MOSCOW_TZ).strftime("%Y-%m-%d"))
     await message.answer(f"✅ Штраф {amount} ₽ применен.", reply_markup=get_salary_menu())
     await state.clear()
 
@@ -949,7 +955,7 @@ async def btn_add_bonus(message: types.Message, state: FSMContext):
 async def process_bonus(message: types.Message, state: FSMContext):
     try: amount = int(message.text.strip())
     except: return await message.answer("Ошибка. Введи число.")
-    await add_transaction(message.from_user.id, "bonus", amount, date.today().strftime("%Y-%m-%d"))
+    await add_transaction(message.from_user.id, "bonus", amount, datetime.now(MOSCOW_TZ).strftime("%Y-%m-%d"))
     await message.answer(f"✅ Докид {amount} ₽ добавлен.", reply_markup=get_salary_menu())
     await state.clear()
 
@@ -958,9 +964,17 @@ async def btn_cabinet(message: types.Message):
     await message.answer("👤 <b>Личный кабинет</b>", reply_markup=get_cabinet_menu(), parse_mode="HTML")
 
 @dp.message(F.text == "📈 Сменить ставку")
-async def btn_change_rate(message: types.Message):
+async def btn_change_rate(message: types.Message, state: FSMContext):
     kb = [[KeyboardButton(text="2800 ₽"), KeyboardButton(text="3100 ₽"), KeyboardButton(text="3500 ₽")], [KeyboardButton(text="🔙 Назад в меню")]]
     await message.answer("Выбери новую ставку:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+    await state.set_state(ChangeRateState.waiting_for_rate)
+
+@dp.message(ChangeRateState.waiting_for_rate, F.text.in_(["2800 ₽", "3100 ₽", "3500 ₽"]))
+async def process_cabinet_rate(message: types.Message, state: FSMContext):
+    new_role = message.text.replace(" ₽", "")
+    await update_user_role(message.from_user.id, new_role)
+    await message.answer(f"✅ Ставка изменена на <b>{new_role} ₽</b>", parse_mode="HTML", reply_markup=get_cabinet_menu())
+    await state.clear()
 
 @dp.message(F.text == "✏️ Сменить фамилию")
 async def btn_change_name(message: types.Message, state: FSMContext):
@@ -972,22 +986,19 @@ async def process_change_name(message: types.Message, state: FSMContext):
     new_name = message.text.strip().replace('\xa0', ' ')
     msg = await message.answer("⏳ Проверяю фамилию в базе...")
     
-    clean_input = new_name.lower()
+    clean_input = normalize_name(new_name)
     matched_name = None
     
     live_names = await fetch_live_names_from_sheet()
     if live_names is not None:
-        for name_lower, name_orig in live_names.items():
-            if clean_input == name_lower or clean_input in name_lower:
-                matched_name = name_orig
-                break
+        matched_name = live_names.get(clean_input)
                 
     if not matched_name:
         async with aiosqlite.connect("king_tabak.db") as db:
             async with db.execute("SELECT name FROM valid_names") as cursor:
                 db_names = await cursor.fetchall()
                 for (db_name,) in db_names:
-                    if clean_input == db_name.lower() or clean_input in db_name.lower():
+                    if normalize_name(db_name) == clean_input:
                         matched_name = db_name
                         break
 
@@ -1016,7 +1027,11 @@ async def process_add_shift_user(message: types.Message, state: FSMContext):
 
 @dp.message(AddShiftState.waiting_for_date)
 async def process_add_shift_date(message: types.Message, state: FSMContext):
-    await state.update_data(date=message.text)
+    try:
+        parsed = datetime.strptime(message.text.strip(), "%Y-%m-%d").date()
+    except ValueError:
+        return await message.answer("❌ Неверный формат даты. Введи в формате ГГГГ-ММ-ДД (например 2026-12-27):")
+    await state.update_data(date=parsed.strftime("%Y-%m-%d"))
     await message.answer("Тип смены:", reply_markup=ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="Дневная"), KeyboardButton(text="Ночная")]], resize_keyboard=True))
     await state.set_state(AddShiftState.waiting_for_type)
 
@@ -1073,8 +1088,9 @@ async def process_del_shift_month(message: types.Message, state: FSMContext):
     btn_map = {f"Удалить {s[1]} ({s[2]})": s[0] for s in shifts}
     await state.update_data(btn_map=btn_map)
     await message.answer("Выбери смену:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+    await state.set_state(ConfirmDeleteShiftState.waiting_for_choice)
 
-@dp.message(F.text.startswith("Удалить "))
+@dp.message(ConfirmDeleteShiftState.waiting_for_choice, F.text.startswith("Удалить "))
 async def process_del_shift_confirm(message: types.Message, state: FSMContext):
     data = await state.get_data()
     if message.text in data.get('btn_map', {}):
@@ -1089,14 +1105,14 @@ async def btn_adm_list_sellers(message: types.Message):
             all_names = [row[0] for row in await cursor.fetchall()]
             
         async with db.execute("SELECT name FROM users") as cursor:
-            registered_users = [row[0].lower() for row in await cursor.fetchall()]
+            registered_users = [normalize_name(row[0]) for row in await cursor.fetchall()]
             
     if not all_names:
         return await message.answer("Список пуст. Сначала загрузите расписание.", reply_markup=get_admin_actions_menu())
 
     reg_names, unreg_names = [], []
     for name in all_names:
-        is_reg = any(name.lower() in reg or reg in name.lower() for reg in registered_users)
+        is_reg = normalize_name(name) in registered_users
         if is_reg: reg_names.append(name)
         else: unreg_names.append(name)
             
@@ -1134,12 +1150,16 @@ async def btn_adm_remove_name(message: types.Message, state: FSMContext):
 
 @dp.message(SellerListState.waiting_for_remove_name)
 async def process_remove_name(message: types.Message, state: FSMContext):
-    rem_name = message.text.strip().replace('\xa0', ' ')
+    rem_name = normalize_name(message.text.strip().replace('\xa0', ' '))
     async with aiosqlite.connect("king_tabak.db") as db:
-        await db.execute("DELETE FROM valid_names WHERE LOWER(name) LIKE ?", (f"%{rem_name.lower()}%",))
+        async with db.execute("SELECT name FROM valid_names") as cursor:
+            all_names = [row[0] for row in await cursor.fetchall()]
+        to_delete = [n for n in all_names if normalize_name(n) == rem_name]
+        for n in to_delete:
+            await db.execute("DELETE FROM valid_names WHERE name = ?", (n,))
         await db.commit()
     
-    await message.answer(f"✅ Фамилия <b>{rem_name}</b> удалена.", parse_mode="HTML", reply_markup=get_admin_actions_menu())
+    await message.answer(f"✅ Фамилия <b>{message.text.strip()}</b> удалена.", parse_mode="HTML", reply_markup=get_admin_actions_menu())
     await state.clear()
 
 @dp.message(F.text == "❌ Удалить пользователя")
@@ -1164,7 +1184,7 @@ async def process_del_user(message: types.Message, state: FSMContext):
     await state.clear()
 
 @dp.message(F.text == "✅ Утвердить продавца")
-async def btn_adm_approve_seller(message: types.Message):
+async def btn_adm_approve_seller(message: types.Message, state: FSMContext):
     unapproved = await get_unapproved_users()
     if not unapproved:
         return await message.answer("Все пользователи уже подтверждены.", reply_markup=get_admin_actions_menu())
@@ -1179,8 +1199,9 @@ async def btn_adm_approve_seller(message: types.Message):
     if row: kb.append(row)
     
     await message.answer("Нажми на фамилию, чтобы подтвердить пользователя:", reply_markup=ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True))
+    await state.set_state(ApproveSellerState.waiting_for_choice)
 
-@dp.message(F.text.startswith("✅ "))
+@dp.message(ApproveSellerState.waiting_for_choice, F.text.startswith("✅ "))
 async def process_approve_user(message: types.Message, state: FSMContext):
     target_name = message.text.replace("✅ ", "").strip()
     user = await get_user_by_name(target_name)
@@ -1193,6 +1214,7 @@ async def process_approve_user(message: types.Message, state: FSMContext):
     except: pass
     
     await message.answer(f"✅ Пользователь {target_name} подтвержден.", reply_markup=get_admin_actions_menu())
+    await state.clear()
 
 @dp.message(F.text == "⚡ Авто-синхронизация")
 async def btn_adm_toggle_auto(message: types.Message, state: FSMContext):
